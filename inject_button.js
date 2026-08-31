@@ -341,9 +341,9 @@ function createEvent(event, holidaySchedules) {
 	const byDayStr = toByDay(daysArray);
 	const recurrenceRule = `RRULE:FREQ=WEEKLY;INTERVAL=${interval};UNTIL=${untilStr};BYDAY=${byDayStr}`;
 
-	const colorId = getColorIdForCourse(event.courseCode);
+	const colorId = VisualScheduleExportHelpers.getColorIdForLocation(event.location);
 
-	return {
+	const calendarEvent = {
 		kind: 'calendar#event',
 		summary: `${event.courseCode} ${event.component}`,
 		location: event.location,
@@ -358,9 +358,14 @@ function createEvent(event, holidaySchedules) {
 		recurrence: [
 			recurrenceRule,
 			...exclusions
-		],
-		colorId
+		]
 	};
+
+	if (colorId) {
+		calendarEvent.colorId = colorId;
+	}
+
+	return calendarEvent;
 }
 
 function exportToGoogleCalendar(eventArray) {
@@ -384,10 +389,20 @@ function exportToGoogleCalendar(eventArray) {
 	}
 
 	//console.log('Debug: eventsToExport - ', eventsToExport)
-	chrome.runtime.sendMessage(eventsToExport, function(response) {
+	chrome.runtime.sendMessage({
+		type: 'EXPORT_TO_GOOGLE_CALENDAR',
+		calendarName: 'Concordia',
+		events: eventsToExport
+	}, function(response) {
 		if (response && response.success) {
 			popupWindow.innerHTML = `Successfully exported ${response.created} of ${response.total} events.`;
 			isExported = true;
+		} else if (response && response.stage === 'configuration') {
+			popupWindow.textContent = response.error || 'Google Calendar authorization is not configured.';
+		} else if (response && response.stage === 'authentication') {
+			popupWindow.textContent = response.error || 'Google Calendar authorization failed.';
+		} else if (response && response.stage === 'calendar') {
+			popupWindow.textContent = `Could not create the Concordia calendar: ${response.error || 'Unknown error'}`;
 		} else if (response) {
 			popupWindow.innerHTML = `Error: Only ${response.created || 0} of ${response.total || 0} events were exported.`;
 		} else {
@@ -400,9 +415,6 @@ function exportToGoogleCalendar(eventArray) {
 // -----------------------------------------------------
 // 6) HELPER FUNCTIONS
 // -----------------------------------------------------
-const courseColors = {};
-const usedColors = new Set('11');
-
 function parseDate(rawDates) {
 	if (!rawDates || rawDates.length < 2) {
 		return { start: null, end: null };
@@ -623,23 +635,6 @@ function shiftDatesByWeekday(start, end, firstDay) {
 	const offset = dayToOffset[firstDay] || 0;
 	start.setDate(start.getDate() + offset);
 	end.setDate(end.getDate() + offset);
-}
-
-function getColorIdForCourse(courseCode) {
-	const maxColors = 11; // Google Calendar supports colorIds 1–11
-	if (courseColors[courseCode]) {
-		return courseColors[courseCode];
-	}
-
-	let colorId;
-	do {
-		colorId = (Math.floor(Math.random() * maxColors) + 1).toString(); // Generate a random colorId
-	} while (usedColors.has(colorId)); // Ensure no duplicate colors
-
-	courseColors[courseCode] = colorId;
-	usedColors.add(colorId);
-
-	return colorId;
 }
 
 function formatUntilDate(date) {

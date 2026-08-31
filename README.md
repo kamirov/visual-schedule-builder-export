@@ -5,7 +5,11 @@ This extension allows you to quickly and effortlessly import your Schedule Build
 
 # Installation
 
-If you'd like to contribute, you can clone this repository and upload it as an unpacked extension by navigating to <a href="chrome://extensions">chrome://extensions</a>, enabling Developer Mode, and selecting "Load Unpacked Extension." You'll also need an API key and client ID.
+If you'd like to contribute, you can clone this repository and upload it as an unpacked extension by navigating to <a href="chrome://extensions">chrome://extensions</a>, enabling Developer Mode, and selecting "Load Unpacked Extension."
+
+Before exporting, enable the Google Calendar API in a Google Cloud project and create an OAuth client for a Chrome extension using the ID shown for your unpacked extension. Replace `your-client-id` in `manifest.json` with the resulting client ID, which ends in `.apps.googleusercontent.com`, then reload the extension. Configure the OAuth consent screen to allow the `https://www.googleapis.com/auth/calendar.app.created` scope and add your Google account as a test user if the app is still in testing.
+
+If export fails, open the extension's service worker console from `chrome://extensions`. Diagnostic messages are prefixed with `[VSB Export]`; authentication tokens and schedule contents are never logged.
 
 # Usage
 <b>Important:</b> You must be signed in to <em>Chrome</em> (not Google) using the account you wish to use.
@@ -21,9 +25,11 @@ If you'd like to contribute, you can clone this repository and upload it as an u
 
 ---
 
-3. Your Google Calendar will be automatically populated with your schedule, including labs, tutorials, and other components.
+3. A new Google Calendar named **Concordia** will be created and automatically populated with your schedule, including labs, tutorials, and other components.
 ![img_3.png](illustrations/img_3.png)
 
+
+Events at Loyola are colored purple, while events at the Sir George Williams campus are colored red. Events with an online, missing, or unrecognized location use the calendar's default color.
 
 Once the schedule has been exported, you can customize it further in Google Calendar by editing details such as colors, titles, or descriptions. You only need to modify the first event in a series to apply changes to all occurrences.
 
