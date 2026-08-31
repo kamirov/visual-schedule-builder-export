@@ -10,6 +10,16 @@ function isOAuthClientConfigured(clientId) {
 	);
 }
 
+function getOAuthSetupError(extensionId, originalMessage) {
+	return [
+		'Google rejected the OAuth request.',
+		'In Google Cloud, confirm the OAuth client application type is "Chrome Extension"',
+		`and its Item ID is exactly ${extensionId}.`,
+		'Reload the extension after saving the credential.',
+		originalMessage ? `Chrome reported: ${originalMessage}` : ''
+	].filter(Boolean).join(' ');
+}
+
 async function readErrorBody(response) {
 	try {
 		return await response.text();
@@ -121,11 +131,17 @@ function registerMessageListener() {
 		const calendarName = typeof request.calendarName === 'string' && request.calendarName.trim()
 			? request.calendarName.trim()
 			: DEFAULT_CALENDAR_NAME;
-		const oauthClientId = chrome.runtime.getManifest().oauth2?.client_id;
+		const manifest = chrome.runtime.getManifest();
+		const oauthClientId = manifest.oauth2?.client_id;
+		const extensionId = chrome.runtime.id;
 
 		console.info(`${LOG_PREFIX} Export requested`, {
 			calendarName,
 			eventCount: events.length
+		});
+		console.info(`${LOG_PREFIX} OAuth configuration`, {
+			extensionId,
+			requestedScopes: manifest.oauth2?.scopes || []
 		});
 
 		if (!isOAuthClientConfigured(oauthClientId)) {
@@ -144,13 +160,17 @@ function registerMessageListener() {
 		console.info(`${LOG_PREFIX} Requesting Google authorization`);
 		chrome.identity.getAuthToken({ interactive: true }, async (token) => {
 			if (chrome.runtime.lastError) {
+				const originalMessage = chrome.runtime.lastError.message;
+				const error = getOAuthSetupError(extensionId, originalMessage);
 				console.error(`${LOG_PREFIX} Google authorization failed`, {
-					message: chrome.runtime.lastError.message
+					extensionId,
+					message: originalMessage,
+					likelyCause: 'OAuth client type or Item ID mismatch'
 				});
 				sendResponse({
 					success: false,
 					stage: 'authentication',
-					error: `Authentication error: ${chrome.runtime.lastError.message}`
+					error
 				});
 				return;
 			}
@@ -207,6 +227,7 @@ if (typeof module !== 'undefined' && module.exports) {
 		CALENDAR_TIME_ZONE,
 		createCalendar,
 		exportEventsToNewCalendar,
+		getOAuthSetupError,
 		isOAuthClientConfigured
 	};
 }

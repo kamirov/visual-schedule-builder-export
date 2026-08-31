@@ -9,6 +9,8 @@ If you'd like to contribute, you can clone this repository and upload it as an u
 
 Before exporting, enable the Google Calendar API in a Google Cloud project and create an OAuth client for a Chrome extension using the ID shown for your unpacked extension. Replace `your-client-id` in `manifest.json` with the resulting client ID, which ends in `.apps.googleusercontent.com`, then reload the extension. Configure the OAuth consent screen to allow the `https://www.googleapis.com/auth/calendar.app.created` scope and add your Google account as a test user if the app is still in testing.
 
+The OAuth client must use the **Chrome Extension** application type—not Web application or Desktop app—and its **Item ID** must exactly match the unpacked extension ID shown on `chrome://extensions`. An otherwise valid client ID created for a different extension ID will be rejected by Google as `invalid_request`.
+
 If export fails, open the extension's service worker console from `chrome://extensions`. Diagnostic messages are prefixed with `[VSB Export]`; authentication tokens and schedule contents are never logged.
 
 # Usage

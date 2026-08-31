@@ -5,6 +5,7 @@ const {
 	CALENDAR_API_ROOT,
 	createCalendar,
 	exportEventsToNewCalendar,
+	getOAuthSetupError,
 	isOAuthClientConfigured
 } = require('../background.js');
 
@@ -23,6 +24,15 @@ test('recognizes configured Google OAuth client IDs and rejects placeholders', (
 	assert.equal(isOAuthClientConfigured('client_id'), false);
 	assert.equal(isOAuthClientConfigured(''), false);
 	assert.equal(isOAuthClientConfigured(undefined), false);
+});
+
+test('OAuth setup errors identify the exact extension ID without exposing a client ID', () => {
+	const message = getOAuthSetupError('abcdefghijklmnop', 'The user did not approve access.');
+
+	assert.match(message, /application type is "Chrome Extension"/);
+	assert.match(message, /Item ID is exactly abcdefghijklmnop/);
+	assert.match(message, /The user did not approve access/);
+	assert.doesNotMatch(message, /apps\.googleusercontent\.com/);
 });
 
 test('creates the calendar before inserting every event into its returned ID', async () => {
