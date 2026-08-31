@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Visual Schedule Builder Export",
-  "description": "This extension allows exporting from Concordia's Visual Schedule Builder to Google Calendar.",
+  "description": "This extension exports Concordia Visual Schedule Builder schedules as iCalendar files.",
   "version": "1.0.2",
   "icons": {
     "16": "icons/icon16.png",
@@ -12,21 +12,12 @@
   "content_scripts": [
     {
       "matches": ["https://vsb.concordia.ca/*"],
-      "js": ["calendar_helpers.js", "inject_button.js"]
+      "js": ["schedule_parser.js", "ical_export.js", "inject_button.js"]
     }
   ],
-  "background": {
-    "service_worker": "background.js"
-  },
-  "permissions": ["identity", "identity.email"],
   "host_permissions": [
-    "https://vsb.concordia.ca/*",
-    "https://www.googleapis.com/"
+    "https://vsb.concordia.ca/*"
   ],
-  "oauth2": {
-    "client_id": "1075866751060-uekf8ao77dnuop2h2n5gcpso3lhig29c.apps.googleusercontent.com",
-    "scopes": ["https://www.googleapis.com/auth/calendar.app.created"]
-  },
   "content_security_policy": {
     "extension_pages": "script-src 'self'; object-src 'self'"
   }

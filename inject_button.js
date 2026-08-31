@@ -1,6 +1,16 @@
 // -----------------------------------------------------
 // 1) SETUP CLICK OUTSIDE LOGIC
 // -----------------------------------------------------
+const EXPORT_LOG_PREFIX = '[VSB Export]';
+
+function snapshotForLog(value) {
+	return JSON.parse(JSON.stringify(value));
+}
+
+function logExportStage(stage, value) {
+	console.info(`${EXPORT_LOG_PREFIX} ${stage}`, snapshotForLog(value));
+}
+
 function setupClickOutsideToClose(popupElement, buttonElement, onClose) {
 	// Keep the handler reference so we can remove/re-add if desired
 	const handleClickOutside = (event) => {
@@ -20,7 +30,7 @@ function setupClickOutsideToClose(popupElement, buttonElement, onClose) {
 // 2) HANDLE POPUP SHOW/HIDE
 // -----------------------------------------------------
 let isPopupOpen = false;
-let isExported = false;
+let preparedCalendarFile = null;
 const popupWindow = document.createElement('div');
 const exportBtn = document.createElement('button');
 stylePopupElement(popupWindow); // helper to add your styles
@@ -43,6 +53,10 @@ async function getHolidaySchedules() {
 		}
 		const termBundleData = await fetchTermBundle(currentTermId);
 		holidaySchedules = termBundleData.holidayschedules || {};
+		logExportStage('Retrieved holiday schedules', {
+			termId: currentTermId,
+			holidaySchedules
+		});
 	} catch (error) {
 		console.error('Error fetching term bundle:', error);
 		return {};
@@ -57,7 +71,7 @@ async function showPopup() {
 	positionPopupBelowButton(exportBtn, popupWindow); // Position popup relative to the button
 	popupWindow.style.display = 'block';
 
-	if (!isExported) {
+	if (!preparedCalendarFile) {
 		popupWindow.innerHTML = `
       <h3 style="text-align:center;border-bottom:2px solid #912338">Ready To Export!</h3>
       <br>
@@ -83,19 +97,19 @@ async function showPopup() {
             `;
 			addSpinnerStyle();
 
-			// Convert each to a GCal event object
+			// Convert each schedule entry to a portable calendar event
 			const calendarEvents = [];
 			for (const e of events) {
 				const gcEvent = createEvent(e, holidaySchedules);
 				if (gcEvent) calendarEvents.push(gcEvent);
 			}
-			exportToGoogleCalendar(calendarEvents);
+			prepareIcalDownloads(calendarEvents);
 		});
 
 		popupWindow.appendChild(goBtn);
 		document.body.appendChild(popupWindow);
 	} else {
-		popupWindow.innerHTML = 'Calendar exported.';
+		renderIcalDownload(preparedCalendarFile);
 	}
 }
 
@@ -147,6 +161,7 @@ function extractEventsFromSchedule() {
 			});
 		}
 	}
+	logExportStage('Retrieved displayed schedule blocks', events);
 
 	// 2) Build courseInfoMap
 	const courseBoxes = document.getElementById('legend_box')?.getElementsByClassName('course_box') || [];
@@ -154,6 +169,7 @@ function extractEventsFromSchedule() {
 
 	// 3) Match them
 	matchEventsToCourseInfo(events, courseInfoMap);
+	logExportStage('Matched schedule events', events);
 
 	return events;
 }
@@ -172,115 +188,94 @@ function buildCourseInfoMap(courseBoxes) {
 		const courseDuration = parseDate(courseHeader[1].childNodes);
 		const session = courseHeader[2].textContent.trim();
 		const courseName = courseHeader[3].childNodes[1]?.textContent.trim() || '';
+		const rawDayTimeSegments = getDayTimeSegments(courseHeader[5].childNodes);
 		const dayTimeData = parseDayTime(courseHeader[5].childNodes);
 
 		const vsbSelection = base.querySelector('.vsbselectionnew');
 		const componentsPlusLocation = extractContent(vsbSelection);
+		const meetings = VisualScheduleParser.associateMeetingsWithComponents(
+			dayTimeData,
+			componentsPlusLocation
+		);
+
+		if (meetings.length !== componentsPlusLocation.length) {
+			console.warn(`${EXPORT_LOG_PREFIX} Component/meeting count mismatch`, {
+				courseCode,
+				componentCount: componentsPlusLocation.length,
+				meetingCount: meetings.length
+			});
+		}
 
 		map[courseCode] = {
 			courseName,
 			session,
-			courseDuration,     // { start: Date, end: Date }
-			courseDayTime: dayTimeData,
+			courseDuration,
+			courseDayTime: meetings,
 			componentsPlusLocation
 		};
+
+		logExportStage('Retrieved course information', {
+			courseCode,
+			courseName,
+			session,
+			courseDuration,
+			rawDayTimeSegments,
+			componentsPlusLocation,
+			parsedMeetings: meetings
+		});
 	}
 	return map;
 }
 
 function matchEventsToCourseInfo(events, courseInfoMap) {
-	const newEvents = []; // Temporary array for new LAB entries
 	for (const event of events) {
 		const courseData = courseInfoMap[event.courseCode];
-		if (!courseData) return; // No info for this code
+		if (!courseData) {
+			console.warn(`${EXPORT_LOG_PREFIX} No course information found`, event);
+			continue;
+		}
+
+		const matchingMeeting = courseData.courseDayTime.find(meeting => (
+			meeting.component === event.component && !meeting.rangeDates
+		));
+
+		if (!matchingMeeting) {
+			console.warn(`${EXPORT_LOG_PREFIX} No regular meeting matched`, {
+				courseCode: event.courseCode,
+				component: event.component
+			});
+			continue;
+		}
 
 		event.courseName = courseData.courseName;
-
-		// Ensure matching is done in order
-		const orderedComponents = courseData.componentsPlusLocation;
-
-		// Identify components present in events for this courseCode
-		const eventComponents = events
-			.filter(e => e.courseCode === event.courseCode)
-			.map(e => e.component);
-
-		// Bring courseDayTime to the same length as componentsPlusLocation
-		let courseDayTime = JSON.parse(JSON.stringify(courseData.courseDayTime));
-		const adjustedCourseDayTime = Array(orderedComponents.length).fill(null);
-		orderedComponents.forEach((component, index) => {
-			if (eventComponents.some(comp => component.type.startsWith(comp))) {
-				adjustedCourseDayTime[index] = courseDayTime.shift() || null;
-			}
-		});
-
-		// Find the matching component in componentsPlusLocation
-		const componentIndex = orderedComponents.findIndex(c =>
-			c.type.startsWith(event.component)
-		);
-
-		if (componentIndex !== -1) {
-			// Match the corresponding dayTime in the same order
-			const matchingDayTime = adjustedCourseDayTime[componentIndex];
-
-			if (matchingDayTime) {
-				// Assign details from componentsPlusLocation
-				const matchingComponent = orderedComponents[componentIndex];
-				event.location = matchingComponent.location || '';
-
-				// Assign details from courseDayTime
-				event.time = [matchingDayTime.startTime, matchingDayTime.endTime];
-				event.days = matchingDayTime.days.join(", ");
-				event.start = courseData.courseDuration.start;
-				event.end = courseData.courseDuration.end;
-			}
-		} else {
-			console.warn(`No matching component for: ${event.courseCode} ${event.component}`);
-		}
-		const LABCustomEntry = courseData.courseDayTime.find(e => e.component === 'LAB');
-
-		if (LABCustomEntry) {
-			const location = courseData.componentsPlusLocation.find(e => e.type.startsWith('LAB'))?.location || '';
-
-			const baseLabEvent = {
-				courseName: courseData.courseName,
-				courseCode: event.courseCode,
-				component: 'LAB',
-				time: [LABCustomEntry.startTime, LABCustomEntry.endTime],
-				days: LABCustomEntry.days.join(", "),
-				location: location || ''
-			};
-
-			if (LABCustomEntry.rangeDates) {
-				// Create separate events for each date range
-				LABCustomEntry.rangeDates.forEach(range => {
-					newEvents.push({
-						...baseLabEvent,
-						start:  new Date(`${range.startDate} ${courseData.courseDuration.start.getFullYear()}`),
-						end: new Date(`${range.endDate} ${courseData.courseDuration.end.getFullYear()}`),
-						occurrence: range.occurrence,
-					});
-				});
-			} else {
-				// Create single event with course duration
-				newEvents.push({
-					...baseLabEvent,
-					start:  new Date(`${LABCustomEntry.startDate} ${courseData.courseDuration.start.getFullYear()}`),
-					end: new Date(`${LABCustomEntry.endDate} ${courseData.courseDuration.end.getFullYear()}`),
-					occurrence: LABCustomEntry.occurrence
-				});
-			}
-		}
+		event.location = matchingMeeting.location;
+		event.time = [matchingMeeting.startTime, matchingMeeting.endTime];
+		event.days = matchingMeeting.days.join(', ');
+		event.start = courseData.courseDuration.start;
+		event.end = courseData.courseDuration.end;
 	}
-	events.push(...newEvents);
+
+	events.push(...VisualScheduleParser.buildCustomDateRangeEvents(courseInfoMap));
 }
 
 function removeDuplicateEvents(events) {
-	return events.filter(
-		(ev, idx, arr) =>
-			idx === arr.findIndex(
-				(t) => t.courseCode === ev.courseCode && t.component === ev.component && t.start.getTime() === ev.start.getTime() && t.end.getTime() === ev.end.getTime()
-			)
-	);
+	const uniqueEvents = events.filter((event, index, allEvents) => {
+		const key = getEventIdentity(event);
+		return index === allEvents.findIndex(candidate => getEventIdentity(candidate) === key);
+	});
+	logExportStage('Deduplicated schedule events', uniqueEvents);
+	return uniqueEvents;
+}
+
+function getEventIdentity(event) {
+	return [
+		event.courseCode,
+		event.component,
+		event.start?.getTime(),
+		event.end?.getTime(),
+		event.time?.join('-'),
+		event.days
+	].join('|');
 }
 
 // -----------------------------------------------------
@@ -341,8 +336,6 @@ function createEvent(event, holidaySchedules) {
 	const byDayStr = toByDay(daysArray);
 	const recurrenceRule = `RRULE:FREQ=WEEKLY;INTERVAL=${interval};UNTIL=${untilStr};BYDAY=${byDayStr}`;
 
-	const colorId = VisualScheduleExportHelpers.getColorIdForLocation(event.location);
-
 	const calendarEvent = {
 		kind: 'calendar#event',
 		summary: `${event.courseCode} ${event.component}`,
@@ -361,54 +354,62 @@ function createEvent(event, holidaySchedules) {
 		]
 	};
 
-	if (colorId) {
-		calendarEvent.colorId = colorId;
-	}
-
 	return calendarEvent;
 }
 
-function exportToGoogleCalendar(eventArray) {
-
+function prepareIcalDownloads(eventArray) {
 	if (!eventArray || !Array.isArray(eventArray) || eventArray.length === 0) {
 		popupWindow.innerHTML = 'No schedule to export.';
 		return;
 	}
 
-	// Skip createEvent if events are already in the correct format
-	const eventsToExport = eventArray.map(event => {
-		if (event.kind === 'calendar#event') {
-			return event;
-		}
-		return createEvent(event);
-	}).filter(event => event !== null);
-
-	if (eventsToExport.length === 0) {
-		popupWindow.innerHTML = 'No valid schedule to export.';
-		return;
-	}
-
-	//console.log('Debug: eventsToExport - ', eventsToExport)
-	chrome.runtime.sendMessage({
-		type: 'EXPORT_TO_GOOGLE_CALENDAR',
-		calendarName: 'Concordia',
-		events: eventsToExport
-	}, function(response) {
-		if (response && response.success) {
-			popupWindow.innerHTML = `Successfully exported ${response.created} of ${response.total} events.`;
-			isExported = true;
-		} else if (response && response.stage === 'configuration') {
-			popupWindow.textContent = response.error || 'Google Calendar authorization is not configured.';
-		} else if (response && response.stage === 'authentication') {
-			popupWindow.textContent = response.error || 'Google Calendar authorization failed.';
-		} else if (response && response.stage === 'calendar') {
-			popupWindow.textContent = `Could not create the Concordia calendar: ${response.error || 'Unknown error'}`;
-		} else if (response) {
-			popupWindow.innerHTML = `Error: Only ${response.created || 0} of ${response.total || 0} events were exported.`;
-		} else {
-			popupWindow.innerHTML = 'Error: No response received from the server.';
-		}
+	logExportStage('Final calendar events used for export', eventArray);
+	preparedCalendarFile = VisualScheduleIcalExport.buildCalendarExport(eventArray);
+	console.info(`${EXPORT_LOG_PREFIX} Generated iCalendar file`, {
+		filename: preparedCalendarFile.filename,
+		eventCount: preparedCalendarFile.eventCount,
+		content: preparedCalendarFile.content
 	});
+	renderIcalDownload(preparedCalendarFile);
+}
+
+function renderIcalDownload(calendarFile) {
+	popupWindow.replaceChildren();
+
+	const heading = document.createElement('h3');
+	heading.textContent = 'Calendar file ready';
+	heading.style.textAlign = 'center';
+	heading.style.borderBottom = '2px solid #912338';
+	popupWindow.appendChild(heading);
+
+	const instructions = document.createElement('p');
+	instructions.textContent = 'Download the file and import it into Google Calendar. You can adjust event colors after importing.';
+	instructions.style.margin = '12px 0';
+	popupWindow.appendChild(instructions);
+
+	const downloadButton = document.createElement('button');
+	downloadButton.className = 'big_button';
+	downloadButton.style.width = '100%';
+	downloadButton.style.marginTop = '8px';
+	downloadButton.textContent = `Download Concordia calendar (${calendarFile.eventCount})`;
+	downloadButton.addEventListener('click', (event) => {
+		event.stopPropagation();
+		downloadIcalFile(calendarFile);
+		downloadButton.textContent = `Downloaded Concordia calendar (${calendarFile.eventCount})`;
+	});
+	popupWindow.appendChild(downloadButton);
+}
+
+function downloadIcalFile(calendarFile) {
+	const blob = new Blob([calendarFile.content], { type: 'text/calendar;charset=utf-8' });
+	const objectUrl = URL.createObjectURL(blob);
+	const link = document.createElement('a');
+	link.href = objectUrl;
+	link.download = calendarFile.filename;
+	document.body.appendChild(link);
+	link.click();
+	link.remove();
+	setTimeout(() => URL.revokeObjectURL(objectUrl), 1000);
 
 }
 
@@ -447,10 +448,14 @@ function parseDate(rawDates) {
 	return { start: startDate, end: finalEndDate };
 }
 
-function parseDayTime(dayTimeNodes) {
+function getDayTimeSegments(dayTimeNodes) {
 	return Array.from(dayTimeNodes)
 		.filter(node => node.nodeType === Node.TEXT_NODE && node.nodeValue.trim())
-		.map(textNode => textNode.nodeValue.trim())
+		.map(textNode => textNode.nodeValue.trim());
+}
+
+function parseDayTime(dayTimeNodes) {
+	return getDayTimeSegments(dayTimeNodes)
 		.map(segment => {
 			// Match for regular day and time format
 			const dayTimeMatch = segment.match(/^([\w,\s]+)\s*:\s*([\d:APM\s]+)\s+to\s+([\d:APM\s]+)$/);
@@ -536,8 +541,7 @@ function parseDayTime(dayTimeNodes) {
 					})),
 					startTime: entry.startTime,
 					endTime: entry.endTime,
-					raw: entry.raw,
-					component: 'LAB' // Let's assume it's a lab until a user complains
+					raw: entry.raw
 				};
 			}
 			return entry;
@@ -638,10 +642,7 @@ function shiftDatesByWeekday(start, end, firstDay) {
 }
 
 function formatUntilDate(date) {
-	const y = date.getFullYear();
-	const m = String(date.getMonth() + 1).padStart(2, '0');
-	const d = String(date.getDate()).padStart(2, '0');
-	return `${y}${m}${d}`; // YYYYMMDD
+	return date.toISOString().replace(/[-:]/g, '').replace(/\.\d{3}Z$/, 'Z');
 }
 
 function formatExdate(date) {
